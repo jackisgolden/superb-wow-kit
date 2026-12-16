@@ -1,6 +1,6 @@
 // Superb WoW Kit. One window that says whether the kit is installed and
 // current, and installs or updates it by running install.ps1 from GitHub at
-// the newest commit on main. Builds with the C# 5 compiler in every Windows.
+// the newest commit on master. Builds with the C# 5 compiler in every Windows.
 
 using System;
 using System.Collections.Generic;
@@ -215,7 +215,7 @@ class Kit : Form {
 		try {
 			var client = Client();
 			client.Headers["Accept"] = "application/vnd.github.sha";
-			return client.DownloadString("https://api.github.com/repos/" + Repo + "/commits/main").Trim();
+			return client.DownloadString("https://api.github.com/repos/" + Repo + "/commits/master").Trim();
 		} catch (WebException) {
 			return null;
 		}

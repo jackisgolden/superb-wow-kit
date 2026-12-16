@@ -11,8 +11,9 @@ Run from the repo root: python tests/audit.py
 A row with hold set is audited at its pin and never re-pinned. The table says
 when a newer release is waiting.
 
-Fails when an addon has no Forever build or cannot be downloaded. Everything
-else is reported as a flag, for a person to judge.
+A release its host refuses to serve is skipped for an older one it does serve,
+back to the pin, and flagged. Fails when an addon has no Forever build or none can be downloaded.
+Everything else is reported as a flag, for a person to judge.
 """
 import argparse
 import csv
@@ -23,6 +24,7 @@ import os
 import re
 import sys
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -35,6 +37,7 @@ TSV = Path("addons.tsv")
 
 DISK_BUDGET_MB = 50
 RAW_IMAGE_BUDGET_MB = 10
+TRIES = 5  # releases to try before falling back to the pin
 LEFTOVER = re.compile(r"(test|backup|unused|\bold\b)|\.(psd|bak|orig|xcf)$", re.I)
 ON_UPDATE = re.compile(r"""SetScript\(\s*["']OnUpdate["']""")
 TICKER = re.compile(r"NewTicker\s*\(")
@@ -43,39 +46,58 @@ PEER_NETWORK = re.compile(r"JoinChannelByName|JoinTemporaryChannel|JoinPermanent
 
 
 def get(url):
-    request = urllib.request.Request(url, headers={"User-Agent": AGENT})
+    headers = {"User-Agent": AGENT}
+    if url.startswith("https://api.github.com/") and os.environ.get("GH_TOKEN"):
+        headers["Authorization"] = "Bearer " + os.environ["GH_TOKEN"]  # the anonymous limit is shared by every runner
+    request = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(request, timeout=300) as response:
         return response.read()
 
 
-def newest(row):
-    """The newest Forever release: download url, file name, pin, date, release count."""
+def releases(row):
+    """Forever releases, newest first: download url, file name, pin, date, release count."""
     if row["source"] == "github":
         release = json.loads(get(f"https://api.github.com/repos/{row['id']}/releases/latest"))
         pattern = re.escape(row["file"]).replace(re.escape(row["pin"].lstrip("v")), ".*")
         asset = next(a for a in release["assets"] if re.fullmatch(pattern, a["name"]))
-        return {
+        return [{
             "url": asset["browser_download_url"], "file": asset["name"], "pin": release["tag_name"],
             "date": release["published_at"][:10], "releases": None, "waiting": None,
-        }
+        }]
     project = json.loads(get(f"https://api.cfwidget.com/{row['id']}"))
     files = [f for f in project["files"] if f["type"] == "release" and FLAVOR in f["versions"]]
     if not files:
         raise LookupError("no Forever release")
     files.sort(key=lambda f: f["uploaded_at"], reverse=True)
-    file = files[0]
     waiting = None
+    usable = files[:TRIES] + [f for f in files[TRIES:] if str(f["id"]) == row["pin"]]
     if row.get("hold"):
         held = next(f for f in files if str(f["id"]) == row["pin"])
-        waiting = file["name"] if held is not file else None
-        file = held
-    pin = str(file["id"])
-    name = urllib.parse.quote(file["name"])
-    return {
-        "url": f"https://mediafilez.forgecdn.net/files/{pin[:4]}/{int(pin[4:])}/{name}",
-        "file": file["name"], "pin": pin, "date": file["uploaded_at"][:10], "releases": len(files),
-        "waiting": waiting,
-    }
+        waiting = files[0]["name"] if held is not files[0] else None
+        usable = [held]
+    found = []
+    for file in usable:
+        pin = str(file["id"])
+        name = urllib.parse.quote(file["name"])
+        found.append({
+            "url": f"https://mediafilez.forgecdn.net/files/{pin[:4]}/{int(pin[4:])}/{name}",
+            "file": file["name"], "pin": pin, "date": file["uploaded_at"][:10], "releases": len(files),
+            "waiting": waiting,
+        })
+    return found
+
+
+def download(row):
+    """The newest release its host will serve, its zip, and the names it refused."""
+    refused = []
+    for release in releases(row):
+        try:
+            return release, get(release["url"]), refused
+        except urllib.error.HTTPError as error:
+            if error.code not in (403, 404):
+                raise
+            refused.append(release["file"])
+    raise LookupError("host refuses " + ", ".join(refused))
 
 
 def loads_on_forever(folder):
@@ -147,15 +169,15 @@ def flags(stats):
 
 
 def audit(row, today):
-    release = newest(row)
+    release, data, refused = download(row)
     with tempfile.TemporaryDirectory() as work:
-        zipfile.ZipFile(io.BytesIO(get(release["url"]))).extractall(work)
+        zipfile.ZipFile(io.BytesIO(data)).extractall(work)
         wanted = row["folders"].split(",") if row.get("folders") else None
         folders = [d for d in sorted(Path(work).iterdir())
                    if d.is_dir() and (not wanted or d.name in wanted)]
         stats = measure(folders)
     age = (today - datetime.date.fromisoformat(release["date"])).days
-    return release, stats, age
+    return release, stats, age, refused
 
 
 def mb(size):
@@ -180,7 +202,7 @@ def main():
     for row in kit + extra:
         label = row["name"] + ("" if row in kit else " (candidate)")
         try:
-            release, stats, age = audit(row, today)
+            release, stats, age, refused = audit(row, today)
         except Exception as error:
             failed.append(row["name"])
             lines.append(f"| {label} | FAILED: {error} | | | | | | | | | |")
@@ -195,7 +217,8 @@ def main():
             label, release["file"], str(age), str(release["releases"] or ""),
             mb(stats["disk"]), mb(stats["media"]), mb(stats["raw"]), str(stats["lines"]),
             str(stats["on_update"]), str(stats["tickers"]),
-            "; ".join(flags(stats) + ([f"held, {release['waiting']} is waiting"] if release["waiting"] else [])),
+            "; ".join(flags(stats) + ([f"held, {release['waiting']} is waiting"] if release["waiting"] else [])
+                      + (["host refuses " + ", ".join(refused)] if refused else [])),
         ]) + " |")
 
     report = "\n".join(lines)

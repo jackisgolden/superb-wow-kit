@@ -2,14 +2,15 @@
 #
 # Run by SuperbWoWKit.exe or Install.bat. Downloads the newest Forever build of each addon in addons.tsv from its
 # author's release, and replaces only those addon folders. It never touches
-# WTF, where settings live. A pinned file in addons.tsv covers a failed lookup.
+# WTF, where settings live. The pinned file in addons.tsv, which the daily audit has
+# downloaded, covers a failed lookup or a newest build its host will not serve.
 # A row's folders column limits which folders of that addon's zip are installed.
 # A row with hold set installs its pinned file and skips the lookup.
 # A github row's file carries its pin's version, and the lookup matches any version.
 #
-# Every kit file comes from one commit of main. A full install records that
+# Every kit file comes from one commit of master. A full install records that
 # commit, the date and the folders it installed in !ForeverKit/Installed.lua.
-# The exe compares the commit with main, and the next install removes only
+# The exe compares the commit with master, and the next install removes only
 # folders on that list that the kit no longer ships. Nothing else is touched.
 #
 # A row with optional set installs only when chosen, and needs its folders column.
@@ -28,7 +29,7 @@ $Agent = 'superb-wow-kit'
 $Sha = $env:WOW_KIT_SHA
 if (-not $Sha) {
     $Sha = Invoke-RestMethod -UseBasicParsing -UserAgent $Agent -Headers @{ Accept = 'application/vnd.github.sha' } `
-        'https://api.github.com/repos/jackisgolden/superb-wow-kit/commits/main'
+        'https://api.github.com/repos/jackisgolden/superb-wow-kit/commits/master'
 }
 $Raw = "https://raw.githubusercontent.com/jackisgolden/superb-wow-kit/$Sha"
 $Flavor = '1.60.1'
@@ -64,7 +65,6 @@ function Find-Forever {
 }
 
 function Get-CurseFile($row) {
-    if ($row.hold) { return @{ id = $row.pin; name = $row.file } }
     try {
         $project = Invoke-RestMethod -UseBasicParsing -UserAgent $Agent -TimeoutSec 60 "https://api.cfwidget.com/$($row.id)"
         $file = $project.files |
@@ -73,23 +73,30 @@ function Get-CurseFile($row) {
             Select-Object -First 1
         if ($file) { return @{ id = [string]$file.id; name = $file.name } }
     } catch { }
-    return @{ id = $row.pin; name = $row.file }
 }
 
-function Get-Url($row) {
+function Get-CurseUrl($file) {
+    $head = $file.id.Substring(0, 4)
+    $tail = [int]$file.id.Substring(4)
+    return "https://mediafilez.forgecdn.net/files/$head/$tail/$([uri]::EscapeDataString($file.name))"
+}
+
+# Every address worth trying, best first.
+function Get-Urls($row) {
     if ($row.source -eq 'github') {
         try {
             $rel = Invoke-RestMethod -UseBasicParsing -UserAgent $Agent -TimeoutSec 60 "https://api.github.com/repos/$($row.id)/releases/latest"
             $pattern = $row.file.Replace($row.pin.TrimStart('v'), '*')
             $asset = $rel.assets | Where-Object { $_.name -like $pattern } | Select-Object -First 1
-            if ($asset) { return $asset.browser_download_url }
+            if ($asset) { $asset.browser_download_url }
         } catch { }
         return "https://github.com/$($row.id)/releases/download/$($row.pin)/$($row.file)"
     }
-    $file = Get-CurseFile $row
-    $head = $file.id.Substring(0, 4)
-    $tail = [int]$file.id.Substring(4)
-    return "https://mediafilez.forgecdn.net/files/$head/$tail/$([uri]::EscapeDataString($file.name))"
+    if (-not $row.hold) {
+        $file = Get-CurseFile $row
+        if ($file) { Get-CurseUrl $file }
+    }
+    Get-CurseUrl @{ id = $row.pin; name = $row.file }
 }
 
 Say ''
@@ -153,7 +160,9 @@ try {
         try {
             $zip = Join-Path $work "$n.zip"
             $out = Join-Path $work "$n"
-            Invoke-WebRequest -UseBasicParsing -UserAgent $Agent -TimeoutSec 300 -Uri (Get-Url $row) -OutFile $zip
+            foreach ($url in @(Get-Urls $row | Select-Object -Unique)) {
+                try { Invoke-WebRequest -UseBasicParsing -UserAgent $Agent -TimeoutSec 300 -Uri $url -OutFile $zip; break } catch { }
+            }
             [IO.Compression.ZipFile]::ExtractToDirectory($zip, $out)
             $wanted = if ($row.folders) { $row.folders -split ',' } else { $null }
             foreach ($dir in Get-ChildItem -Path $out -Directory) {

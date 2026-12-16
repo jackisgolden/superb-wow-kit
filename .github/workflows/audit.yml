@@ -15,8 +15,10 @@ jobs:
         with:
           python-version: "3.12"
       - run: python tests/audit.py --pin
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Commit refreshed pins
-        if: github.ref == 'refs/heads/main'
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
         run: |
           git diff --quiet addons.tsv && exit 0
           git config user.name "github-actions[bot]"

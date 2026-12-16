@@ -1,12 +1,12 @@
 # Superb WoW Kit installer, for Windows PowerShell 5.1.
 #
-# Run by SuperbWoWKit.exe or Install.bat. Downloads the newest Forever build of each addon in addons.tsv from its
+# Run by SuperbWoWKit.exe or Install.bat. Downloads the file addons.tsv pins for each addon from its
 # author's release, and replaces only those addon folders. It never touches
-# WTF, where settings live. The pinned file in addons.tsv, which the daily audit has
-# downloaded, covers a failed lookup or a newest build its host will not serve.
+# WTF, where settings live. One commit always installs the same addon versions.
+# The daily audit moves each pin to the newest Forever build it could download.
 # A row's folders column limits which folders of that addon's zip are installed.
-# A row with hold set installs its pinned file and skips the lookup.
-# A github row's file carries its pin's version, and the lookup matches any version.
+# The audit never moves the pin of a row with hold set.
+# A github row's file carries its pin's version, and the audit matches any version.
 #
 # Every kit file comes from one commit of master. A full install records that
 # commit, the date and the folders it installed in !ForeverKit/Installed.lua.
@@ -32,7 +32,6 @@ if (-not $Sha) {
         'https://api.github.com/repos/jackisgolden/superb-wow-kit/commits/master'
 }
 $Raw = "https://raw.githubusercontent.com/jackisgolden/superb-wow-kit/$Sha"
-$Flavor = '1.60.1'
 
 function Say($text, $color = 'Gray') { Write-Host $text -ForegroundColor $color }
 
@@ -64,39 +63,12 @@ function Find-Forever {
     return $null
 }
 
-function Get-CurseFile($row) {
-    try {
-        $project = Invoke-RestMethod -UseBasicParsing -UserAgent $Agent -TimeoutSec 60 "https://api.cfwidget.com/$($row.id)"
-        $file = $project.files |
-            Where-Object { $_.type -eq 'release' -and $_.versions -contains $Flavor } |
-            Sort-Object uploaded_at -Descending |
-            Select-Object -First 1
-        if ($file) { return @{ id = [string]$file.id; name = $file.name } }
-    } catch { }
-}
-
-function Get-CurseUrl($file) {
-    $head = $file.id.Substring(0, 4)
-    $tail = [int]$file.id.Substring(4)
-    return "https://mediafilez.forgecdn.net/files/$head/$tail/$([uri]::EscapeDataString($file.name))"
-}
-
-# Every address worth trying, best first.
-function Get-Urls($row) {
-    if ($row.source -eq 'github') {
-        try {
-            $rel = Invoke-RestMethod -UseBasicParsing -UserAgent $Agent -TimeoutSec 60 "https://api.github.com/repos/$($row.id)/releases/latest"
-            $pattern = $row.file.Replace($row.pin.TrimStart('v'), '*')
-            $asset = $rel.assets | Where-Object { $_.name -like $pattern } | Select-Object -First 1
-            if ($asset) { $asset.browser_download_url }
-        } catch { }
-        return "https://github.com/$($row.id)/releases/download/$($row.pin)/$($row.file)"
-    }
-    if (-not $row.hold) {
-        $file = Get-CurseFile $row
-        if ($file) { Get-CurseUrl $file }
-    }
-    Get-CurseUrl @{ id = $row.pin; name = $row.file }
+# The pinned file, at its author's release.
+function Get-Url($row) {
+    if ($row.source -eq 'github') { return "https://github.com/$($row.id)/releases/download/$($row.pin)/$($row.file)" }
+    $head = $row.pin.Substring(0, 4)
+    $tail = [int]$row.pin.Substring(4)
+    return "https://mediafilez.forgecdn.net/files/$head/$tail/$([uri]::EscapeDataString($row.file))"
 }
 
 Say ''
@@ -160,9 +132,7 @@ try {
         try {
             $zip = Join-Path $work "$n.zip"
             $out = Join-Path $work "$n"
-            foreach ($url in @(Get-Urls $row | Select-Object -Unique)) {
-                try { Invoke-WebRequest -UseBasicParsing -UserAgent $Agent -TimeoutSec 300 -Uri $url -OutFile $zip; break } catch { }
-            }
+            Invoke-WebRequest -UseBasicParsing -UserAgent $Agent -TimeoutSec 300 -Uri (Get-Url $row) -OutFile $zip
             [IO.Compression.ZipFile]::ExtractToDirectory($zip, $out)
             $wanted = if ($row.folders) { $row.folders -split ',' } else { $null }
             foreach ($dir in Get-ChildItem -Path $out -Directory) {

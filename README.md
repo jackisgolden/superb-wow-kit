@@ -99,10 +99,10 @@ Hide it with `/fta hide` past 30, where its guide is a written preview without t
 | Piece | Job |
 |---|---|
 | `launcher/SuperbWoWKit.cs` | The exe. Compares the installed commit with `master` and runs the installer. |
-| `install.ps1` | Downloads each addon in `addons.tsv` from its author's newest Forever release, with a pinned fallback. Kit files come from one commit. |
+| `install.ps1` | Downloads the version of each addon pinned in `addons.tsv` from its author's release. One commit always installs the same versions. |
 | `!ForeverKit/Installed.lua` | Written by the installer: commit, date, and the folders it owns. The next install removes only those it no longer ships. |
 | `!ForeverKit/` | The kit addon. `Layout.lua` is the layout as data, applied once per character. `Config.lua` holds binds and settings. `Personal.lua` is yours and survives updates. |
-| `tests/` | The kit runs in real Lua against a stubbed WoW API on every push. A daily audit refreshes the pins. |
+| `tests/` | The kit runs in real Lua against a stubbed WoW API on every push. A daily audit moves each pin to the newest Forever release it could download. |
 
 Nothing writes to WTF, where your settings live.
 

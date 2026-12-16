@@ -8,6 +8,8 @@ Run from the repo root: python tests/audit.py
   --extra rows.tsv   also audit candidate rows that are not in the kit
   --pin              rewrite addons.tsv so each pin is the newest release
 
+An addon that fails keeps its pin, and the others still move.
+
 A row with hold set is audited at its pin and never re-pinned. The table says
 when a newer release is waiting.
 
@@ -211,7 +213,7 @@ def main():
             failed.append(row["name"])
         if stats["leftovers"]:
             leftovers[row["name"]] = stats["leftovers"]
-        if args.pin and row in kit:
+        if args.pin and row in kit and not stats["no_forever"]:
             row["pin"], row["file"] = release["pin"], release["file"]
         lines.append("| " + " | ".join([
             label, release["file"], str(age), str(release["releases"] or ""),
